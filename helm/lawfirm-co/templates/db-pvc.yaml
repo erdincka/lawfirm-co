@@ -13,4 +13,7 @@ spec:
   resources:
     requests:
       storage: {{ .Values.db.persistence.size | default "1Gi" }}
-  storageClassName: {{ .Values.db.persistence.storageClass | default "" }}
+  {{- /* Omit when empty, so the cluster default applies and upgrades never try to change it */}}
+  {{- with .Values.db.persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}

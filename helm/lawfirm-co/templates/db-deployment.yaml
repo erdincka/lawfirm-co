@@ -8,6 +8,10 @@ metadata:
     app.kubernetes.io/name: {{ $fullName }}-db
     {{- $labels | nindent 4 }}
 spec:
+  replicas: 1
+  # Stop the old pod before starting a new one: two Postgres servers must never share the data volume
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ $fullName }}-db
