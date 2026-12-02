@@ -16,7 +16,7 @@ backend:
   image:
     repository: erdincka/lawfirm-backend
     pullPolicy: Always
-    tag: "latest"
+    tag: "1.0.2-20261202"
   service:
     port: 8000
     targetPort: 8000
@@ -54,7 +54,7 @@ frontend:
   image:
     repository: erdincka/lawfirm-frontend
     pullPolicy: Always
-    tag: "latest"
+    tag: "1.0.2-20261202"
   service:
     port: 3000
     targetPort: 3000

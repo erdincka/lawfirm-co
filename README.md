@@ -118,10 +118,17 @@ environment — the Admin page can also discover endpoints exposed by the cluste
 
 ### Deploying
 
-A Helm chart is in `helm/lawfirm-co`. On
+A Helm chart is in `helm/lawfirm-co`, and the latest release's package is
+[`charts/lawfirm-1.0.2.tgz`](./charts/lawfirm-1.0.2.tgz). On
 [HPE Private Cloud AI](https://www.hpe.com/us/en/hpe-private-cloud-ai.html) the
-**Import Framework** wizard takes the packaged chart and
-[`lawfirm-ai-logo.png`](./lawfirm-ai-logo.png); `helm/redeploy.sh` repackages and
+**Import Framework** wizard takes that package and
+[`lawfirm-ai-logo.png`](./lawfirm-ai-logo.png), with no need to clone or build:
+
+```bash
+curl -LO https://github.com/erdincka/lawfirm-co/raw/main/charts/lawfirm-1.0.2.tgz
+```
+
+`helm/redeploy.sh` repackages and
 reapplies in one step. Note that the platform's authentication proxy is **not**
 wired up — the app does its own thing, so do not treat a deployment as access
 controlled.
