@@ -119,13 +119,13 @@ environment — the Admin page can also discover endpoints exposed by the cluste
 ### Deploying
 
 A Helm chart is in `helm/lawfirm-co`, and the latest release's package is
-[`charts/lawfirm-1.0.3.tgz`](./charts/lawfirm-1.0.3.tgz). On
+[`charts/lawfirm-1.0.4.tgz`](./charts/lawfirm-1.0.4.tgz). On
 [HPE Private Cloud AI](https://www.hpe.com/us/en/hpe-private-cloud-ai.html) the
 **Import Framework** wizard takes that package and
 [`lawfirm-ai-logo.png`](./lawfirm-ai-logo.png), with no need to clone or build:
 
 ```bash
-curl -LO https://github.com/erdincka/lawfirm-co/raw/main/charts/lawfirm-1.0.3.tgz
+curl -LO https://github.com/erdincka/lawfirm-co/raw/main/charts/lawfirm-1.0.4.tgz
 ```
 
 `helm/redeploy.sh` repackages and
