@@ -4,11 +4,11 @@ import io
 import base64
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 import httpx
 from . import database, models, models_settings, schemas_ai, schemas
 from .core import get_logger
-from .utils import get_llm_config
+from .utils import get_llm_config, resolve_llm_model
 
 logger = get_logger(__name__)
 
@@ -62,36 +62,12 @@ async def call_llm(endpoint, api_key, messages, model="gpt-oss-20b", ignore_tls=
             
         return data["choices"][0]["message"]["content"]
 
-async def get_available_models(llm_endpoint: str, api_key: str, ignore_tls: bool = False):
-    """Query LLM endpoint for available models"""
-    try:
-        # Normalize endpoint
-        base_url = llm_endpoint.rstrip('/')
-        if base_url.endswith('/v1'):
-            base_url = base_url.rstrip('/v1')
-        
-        async with httpx.AsyncClient(timeout=10.0, verify=not ignore_tls) as client:
-            response = await client.get(
-                f"{base_url}/v1/models",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json"
-                }
-            )
-            
-            if response.status_code == 200:
-                result = response.json()
-                # Extract model IDs from response
-                if "data" in result:
-                    return [model["id"] for model in result["data"]]
-                return []
-            return []
-    except Exception as e:
-        logger.error(f"Error fetching models: {e}")
-        return []
-
 @router.post("/cases/{case_id}/dramatis-personae", response_model=schemas_ai.DramatisPersonaeResponse)
-async def generate_dramatis_personae(case_id: int, db: Session = Depends(get_db)):
+async def generate_dramatis_personae(
+    case_id: int,
+    request: Optional[schemas_ai.DramatisPersonaeRequest] = None,
+    db: Session = Depends(get_db)
+):
     case = db.query(models.Case).filter(models.Case.id == case_id).first()
     if not case:
         raise HTTPException(status_code=404, detail="Case not found")
@@ -101,9 +77,14 @@ async def generate_dramatis_personae(case_id: int, db: Session = Depends(get_db)
         raise HTTPException(status_code=500, detail="LLM not configured")
 
     # Determine model to use
-    available_models = await get_available_models(llm_endpoint, api_key, ignore_tls)
-    model_to_use = available_models[0] if available_models else "gpt-oss-20b"
-    logger.info(f"Using model: {model_to_use}")
+    model_to_use = await resolve_llm_model(
+        db, llm_endpoint, api_key, ignore_tls, request.model if request else None
+    )
+    if not model_to_use:
+        raise HTTPException(
+            status_code=503,
+            detail="No language model is configured. Choose one on the Admin page."
+        )
 
     # 1. Extract from each document
     extracted_people = []

@@ -1,6 +1,9 @@
 from pydantic import BaseModel
 from typing import List, Optional
 
+class DramatisPersonaeRequest(BaseModel):
+    model: Optional[str] = None  # Model chosen on the case page; defaults to the Admin choice
+
 class Personae(BaseModel):
     name: str
     role: str

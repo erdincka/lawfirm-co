@@ -295,6 +295,8 @@ export default function CasePage() {
         try {
             const res = await fetch(`/api/ai/cases/${params.id}/dramatis-personae`, {
                 method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ model: selectedModel || undefined }),
             });
             if (res.ok) {
                 const data = await res.json();
@@ -436,7 +438,8 @@ export default function CasePage() {
                     history: videoChatHistory,
                     num_frames: videoNumFrames,
                     fps: videoFps,
-                    max_duration: videoMaxDuration
+                    max_duration: videoMaxDuration,
+                    model: selectedModel || undefined
                 }),
                 signal: controller.signal
             });

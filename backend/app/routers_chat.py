@@ -4,8 +4,15 @@ from typing import List
 import httpx
 import base64
 from . import database, models, models_settings, schemas_chat, rag_memory
-from .core import get_logger
-from .utils import get_llm_config, get_embedding_config
+from .core import get_logger, get_settings
+from .utils import (
+    get_llm_config,
+    get_embedding_config,
+    get_available_models,
+    choose_llm_model,
+    get_saved_llm_model,
+    resolve_llm_model,
+)
 
 logger = get_logger(__name__)
 
@@ -73,36 +80,6 @@ async def detect_vlm_capability(llm_endpoint: str, api_key: str, model: str) -> 
     model_lower = model.lower()
     return any(pattern in model_lower for pattern in vlm_patterns)
 
-async def get_available_models(llm_endpoint: str, api_key: str, ignore_tls: bool = False):
-    """Query LLM endpoint for available models"""
-    try:
-        # Normalize endpoint
-        base_url = llm_endpoint.rstrip('/')
-        if base_url.endswith('/v1'):
-            base_url = base_url.rstrip('/v1')
-        
-        async with httpx.AsyncClient(timeout=10.0, verify=not ignore_tls) as client:
-            response = await client.get(
-                f"{base_url}/v1/models",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json"
-                }
-            )
-            
-            if response.status_code == 200:
-                result = response.json()
-                logger.debug("Found models:")
-                logger.debug(result)
-                # Extract model IDs from response
-                if "data" in result:
-                    return [model["id"] for model in result["data"]]
-                return []
-            return []
-    except Exception as e:
-        logger.error(f"Error fetching models: {e}")
-        return []
-
 @router.get("/models")
 async def list_available_models(db: Session = Depends(get_db)):
     """Get list of available LLM models"""
@@ -114,14 +91,17 @@ async def list_available_models(db: Session = Depends(get_db)):
         )
     
     models = await get_available_models(llm_endpoint, api_key, ignore_tls)
-    
-    if not models:
-        # Fallback to common models if endpoint doesn't support /v1/models
-        models = ["gpt-oss-20b"]
-    
+    configured, _ = choose_llm_model(None, get_saved_llm_model(db), get_settings().LLM_MODEL, [])
+
+    if not models and configured:
+        # Endpoint does not list models: offer the configured one
+        models = [configured]
+
+    # Default to the Admin choice (or LLM_MODEL) when the endpoint serves it
+    default = configured if configured in models else (models[0] if models else None)
     return {
         "models": models,
-        "default": models[0] if models else None
+        "default": default
     }
 
 @router.post("/cases/{case_id}", response_model=schemas_chat.ChatResponse)
@@ -284,13 +264,12 @@ async def chat_with_case(
     logger.info("RAG PROCESSING END")
     
     # Determine model to use
-    model_to_use = chat_request.model
+    model_to_use = await resolve_llm_model(db, llm_endpoint, api_key, ignore_tls, chat_request.model)
     if not model_to_use:
-        available_models = await get_available_models(llm_endpoint, api_key, ignore_tls)
-        if available_models:
-            model_to_use = available_models[0]
-        else:
-            model_to_use = "gpt-oss-20b"
+        raise HTTPException(
+            status_code=503,
+            detail="No language model is configured. Choose one on the Admin page."
+        )
     
     # Detect if model supports vision
     is_vlm = await detect_vlm_capability(llm_endpoint, api_key, model_to_use)
