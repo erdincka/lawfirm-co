@@ -128,8 +128,8 @@ A Helm chart is in `helm/lawfirm-co`, and the latest release's package is
 curl -LO https://github.com/erdincka/lawfirm-co/raw/main/charts/lawfirm-1.0.4.tgz
 ```
 
-`helm/redeploy.sh` repackages and
-reapplies in one step. Note that the platform's authentication proxy is **not**
+To upgrade an installed app, import a newer package and pick its version in the
+app's configuration. Note that the platform's authentication proxy is **not**
 wired up — the app does its own thing, so do not treat a deployment as access
 controlled.
 

@@ -1,172 +1,127 @@
 """
-Test script for RAG pipeline functionality
+Tests for the RAG pipeline: text extraction, chunking, indexing and retrieval.
+
+Embeddings normally come from the configured embeddings API; here a word-count
+stand-in replaces it, so the tests run offline and rank chunks by shared words.
 """
-from app.rag_memory import (
-    extract_text_from_content,
-    chunk_text,
-    InMemoryRAG,
-    build_rag_context
+import asyncio
+import re
+import zlib
+
+import numpy as np
+import pytest
+
+from app import rag_memory
+from app.rag_memory import InMemoryRAG, build_rag_context, chunk_text, extract_text_from_content
+
+DIMENSIONS = 512
+
+CONTRACT_LAW = b"""
+Contract Law Basics
+A contract is a legally binding agreement between two or more parties.
+Essential elements include offer, acceptance, consideration and intention to create legal relations.
+When a party fails to perform their contractual obligations, it constitutes a breach of contract.
+Remedies for breach include damages, specific performance and rescission.
+"""
+
+CRIMINAL_LAW = b"""
+Criminal Law Overview
+The prosecution must prove guilt beyond reasonable doubt.
+The elements of a crime are actus reus, the guilty act, and mens rea, the guilty mind.
+Indictable offences such as murder and robbery are tried in the Crown Court.
+Summary offences such as minor theft are tried in the magistrates' court.
+"""
+
+EVIDENCE_RULES = b"""
+Rules of Evidence
+Evidence must be relevant and material to be admissible in court.
+Hearsay is generally inadmissible unless it falls under an exception.
+The best evidence rule requires original documents when available.
+"""
+
+
+def word_count_embedding(text: str) -> np.ndarray:
+    """Embed text as hashed word counts: texts that share words score higher."""
+    vector = np.zeros(DIMENSIONS)
+    for word in re.findall(r"[a-z]+", text.lower()):
+        if len(word) > 3:
+            vector[zlib.crc32(word.encode()) % DIMENSIONS] += 1.0
+    return vector
+
+
+@pytest.fixture(autouse=True)
+def offline_embeddings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace the embeddings API with the word-count stand-in."""
+
+    async def fake_generate_embeddings(texts: list[str], *_args: object, **_kwargs: object) -> np.ndarray:
+        return np.array([word_count_embedding(text) for text in texts])
+
+    monkeypatch.setattr(rag_memory, "generate_embeddings", fake_generate_embeddings)
+
+
+def test_plain_text_extraction() -> None:
+    text, ok = extract_text_from_content(b"This is a sample legal document about contract law.", "sample.txt")
+    assert ok
+    assert "contract law" in text
+
+
+def test_json_extraction() -> None:
+    text, ok = extract_text_from_content(b'{"case": "R v Walsh", "verdict": "guilty"}', "case.json")
+    assert ok
+    assert "R v Walsh" in text
+
+
+def test_chunking_respects_size_and_covers_text() -> None:
+    sample = (CONTRACT_LAW.decode() * 3).strip()
+    chunks = chunk_text(sample, chunk_size=200, overlap=30)
+    assert len(chunks) > 1
+    # A chunk may run up to 100 characters past chunk_size to end on a sentence
+    assert all(len(chunk) <= 200 + 100 for chunk in chunks)
+    assert "rescission" in " ".join(chunks)
+
+
+def test_in_memory_rag_retrieves_the_matching_document() -> None:
+    rag = InMemoryRAG("http://embeddings.example/v1", "test-key", "embedding")
+    documents = [
+        {"title": "contract_law.txt", "content": CONTRACT_LAW, "id": "doc1"},
+        {"title": "evidence_rules.txt", "content": EVIDENCE_RULES, "id": "doc3"},
+    ]
+
+    num_chunks, failed = asyncio.run(rag.index_documents(documents))
+    assert num_chunks >= 2
+    assert failed == []
+
+    results = asyncio.run(rag.retrieve("What does the best evidence rule require?", top_k=1))
+    chunk, score, metadata = results[0]
+    assert metadata["document_title"] == "evidence_rules.txt"
+    assert "best evidence rule" in chunk
+    assert score > 0
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_document"),
+    [
+        ("What are the essential elements of a contract?", "contract_law.txt"),
+        ("Which court tries indictable offences such as murder?", "criminal_law.txt"),
+        ("What remedies are available for breach of contract?", "contract_law.txt"),
+    ],
 )
-
-def test_text_extraction():
-    """Test text extraction from different formats"""
-    print("=" * 60)
-    print("Testing Text Extraction")
-    print("=" * 60)
-    
-    # Test plain text
-    text_content = b"This is a sample legal document about contract law."
-    extracted = extract_text_from_content(text_content, "sample.txt")
-    print(f"✓ Plain text extraction: {extracted[:50]}...")
-    
-    # Test JSON
-    json_content = b'{"case": "Smith v. Jones", "verdict": "guilty"}'
-    extracted = extract_text_from_content(json_content, "case.json")
-    print(f"✓ JSON extraction: {extracted[:50]}...")
-    
-    print()
-
-def test_chunking():
-    """Test text chunking"""
-    print("=" * 60)
-    print("Testing Text Chunking")
-    print("=" * 60)
-    
-    sample_text = """
-    This is a legal document about contract law. Contracts are legally binding agreements.
-    They require offer, acceptance, and consideration. The parties must have legal capacity.
-    Contracts can be written or oral. Written contracts are easier to enforce in court.
-    Breach of contract occurs when one party fails to perform their obligations.
-    Remedies for breach include damages, specific performance, and rescission.
-    """ * 3  # Repeat to make it longer
-    
-    chunks = chunk_text(sample_text, chunk_size=200, overlap=30)
-    print(f"✓ Created {len(chunks)} chunks from {len(sample_text)} characters")
-    print(f"✓ First chunk: {chunks[0][:80]}...")
-    if len(chunks) > 1:
-        print(f"✓ Second chunk: {chunks[1][:80]}...")
-    print()
-
-def test_rag_pipeline():
-    """Test complete RAG pipeline"""
-    print("=" * 60)
-    print("Testing Complete RAG Pipeline")
-    print("=" * 60)
-    
-    # Create sample documents
+def test_build_rag_context_uses_the_relevant_document(query: str, expected_document: str) -> None:
     documents = [
-        {
-            'title': 'contract_law.txt',
-            'content': b"""
-            Contract Law Basics
-            
-            A contract is a legally binding agreement between two or more parties.
-            Essential elements include: offer, acceptance, consideration, and intention to create legal relations.
-            
-            Types of Contracts:
-            1. Bilateral contracts - both parties exchange promises
-            2. Unilateral contracts - one party makes a promise in exchange for an act
-            3. Express contracts - terms are explicitly stated
-            4. Implied contracts - terms are inferred from conduct
-            
-            Breach of Contract:
-            When a party fails to perform their contractual obligations, it constitutes a breach.
-            Remedies include damages, specific performance, and rescission.
-            """,
-            'id': 'doc1'
-        },
-        {
-            'title': 'criminal_law.txt',
-            'content': b"""
-            Criminal Law Overview
-            
-            Criminal law deals with conduct that is harmful to society.
-            The prosecution must prove guilt beyond a reasonable doubt.
-            
-            Elements of a Crime:
-            1. Actus reus - the guilty act
-            2. Mens rea - the guilty mind
-            
-            Types of Crimes:
-            - Felonies: serious crimes like murder, robbery
-            - Misdemeanors: less serious crimes like petty theft
-            - Infractions: minor violations like traffic tickets
-            
-            Criminal defendants have rights including the right to counsel and trial by jury.
-            """,
-            'id': 'doc2'
-        }
+        {"title": "contract_law.txt", "content": CONTRACT_LAW, "id": "doc1"},
+        {"title": "criminal_law.txt", "content": CRIMINAL_LAW, "id": "doc2"},
     ]
-    
-    # Test queries
-    queries = [
-        "What are the essential elements of a contract?",
-        "What is the difference between felonies and misdemeanors?",
-        "What remedies are available for breach of contract?"
-    ]
-    
-    for query in queries:
-        print(f"\nQuery: {query}")
-        context, num_chunks = build_rag_context(query, documents, top_k=3)
-        print(f"✓ Retrieved {num_chunks} relevant chunks")
-        if context:
-            # Show first 150 characters of context
-            preview = context.replace('\n', ' ')[:150]
-            print(f"  Preview: {preview}...")
-    
-    print("\n" + "=" * 60)
-    print("✓ All RAG tests completed successfully!")
-    print("=" * 60)
 
-def test_in_memory_rag():
-    """Test InMemoryRAG class directly"""
-    print("\n" + "=" * 60)
-    print("Testing InMemoryRAG Class")
-    print("=" * 60)
-    
-    rag = InMemoryRAG()
-    
-    documents = [
-        {
-            'title': 'evidence_rules.txt',
-            'content': b"""
-            Rules of Evidence
-            
-            Evidence must be relevant and material to be admissible in court.
-            Hearsay is generally inadmissible unless it falls under an exception.
-            The best evidence rule requires original documents when available.
-            """,
-            'id': 'doc3'
-        }
-    ]
-    
-    # Index documents
-    num_chunks = rag.index_documents(documents)
-    print(f"✓ Indexed {num_chunks} chunks")
-    
-    # Retrieve relevant chunks
-    results = rag.retrieve("What is the best evidence rule?", top_k=2)
-    print(f"✓ Retrieved {len(results)} results")
-    
-    for i, (chunk, score, metadata) in enumerate(results, 1):
-        print(f"\n  Result {i} (score: {score:.3f}):")
-        print(f"  Document: {metadata['document_title']}")
-        print(f"  Chunk: {chunk[:100]}...")
-    
-    print()
+    context, num_chunks, _status = asyncio.run(
+        build_rag_context(query, documents, "http://embeddings.example/v1", "test-key", "embedding", top_k=1)
+    )
 
-if __name__ == "__main__":
-    try:
-        test_text_extraction()
-        test_chunking()
-        test_rag_pipeline()
-        test_in_memory_rag()
-        
-        print("\n" + "🎉 " * 20)
-        print("ALL TESTS PASSED!")
-        print("🎉 " * 20)
-        
-    except Exception as e:
-        print(f"\n❌ Test failed with error: {e}")
-        import traceback
-        traceback.print_exc()
+    assert num_chunks == 1
+    assert expected_document in context
+
+
+def test_build_rag_context_without_documents() -> None:
+    context, num_chunks, _status = asyncio.run(
+        build_rag_context("Anything?", [], "http://embeddings.example/v1", "test-key", "embedding")
+    )
+    assert (context, num_chunks) == ("", 0)
