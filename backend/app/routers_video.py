@@ -11,8 +11,7 @@ from typing import List, Optional
 from pydantic import BaseModel
 from . import database, models, schemas
 from .core import get_logger
-from .routers_ai import call_llm, get_available_models
-from .utils import get_llm_config
+from .utils import get_llm_config, resolve_llm_model
 
 logger = get_logger(__name__)
 
@@ -113,6 +112,7 @@ class VideoChatRequest(BaseModel):
     num_frames: int = 16  # Number of frames to sample
     fps: int = 1  # Frames per second
     max_duration: int = 30  # Maximum duration in seconds
+    model: Optional[str] = None  # Model chosen on the case page; defaults to the Admin choice
 
 @router.post("/{case_id}/videos/{video_id}/chat")
 async def chat_with_video(
@@ -164,23 +164,14 @@ async def chat_with_video(
         ],
     })
 
+    model = await resolve_llm_model(db, llm_endpoint, api_key, ignore_tls, request.model)
+    if not model:
+        raise HTTPException(
+            status_code=503,
+            detail="No language model is configured. Choose one on the Admin page."
+        )
+
     try:
-        # Try to get available models, but don't fail if we can't
-        available_models = []
-        try:
-            available_models = await get_available_models(llm_endpoint, api_key, ignore_tls)
-            logger.info(f"Available models: {available_models}")
-        except Exception as e:
-            logger.warning(f"Could not fetch available models: {e}")
-        
-        # Use first available model, or try common vision model names
-        if available_models:
-            model = available_models[0]
-        else:
-            # Fallback to common vision model names
-            model = "Qwen/Qwen2.5-VL-32B-Instruct-AWQ"  # Try qwen-2.5-vl-32b-instruct-awq first (supports vision)
-        
-        logger.info(f"Using model: {model}")
         logger.info(f"Sending request to LLM with {len(messages)} messages")
         logger.info(f"Message structure: {json.dumps([{'role': m['role'], 'content_type': type(m['content']).__name__} for m in messages])}")
         
