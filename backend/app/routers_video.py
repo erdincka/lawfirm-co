@@ -114,6 +114,19 @@ class VideoChatRequest(BaseModel):
     max_duration: int = 30  # Maximum duration in seconds
     model: Optional[str] = None  # Model chosen on the case page; defaults to the Admin choice
 
+def media_options_rejected(status_code: int, body: str) -> bool:
+    """
+    Tell whether the model server refused the per-request frame options (media_io_kwargs).
+
+    Args:
+        status_code: HTTP status of the chat completion response
+        body: Response body text
+
+    Returns:
+        True for a 400 response that names media_io_kwargs
+    """
+    return status_code == 400 and "media_io_kwargs" in body
+
 @router.post("/{case_id}/videos/{video_id}/chat")
 async def chat_with_video(
     case_id: int,
@@ -178,7 +191,7 @@ async def chat_with_video(
         # Make the LLM call
         import httpx
         async with httpx.AsyncClient(timeout=300.0, verify=not ignore_tls) as client:  # 5 minute timeout for video processing
-            base_url = llm_endpoint.rstrip('/').rstrip('/v1')
+            base_url = llm_endpoint.rstrip('/').removesuffix('/v1')
             
             payload = {
                 "model": model,
@@ -208,7 +221,22 @@ async def chat_with_video(
             )
             
             logger.info(f"Response status: {response.status_code}")
-            
+
+            if media_options_rejected(response.status_code, response.text):
+                # Servers such as vLLM refuse per-request media_io_kwargs unless started to allow them:
+                # ask again and let the server sample the frames its own way
+                logger.warning("Model server refused the frame options; retrying with its default frame sampling")
+                payload.pop("extra_body")
+                response = await client.post(
+                    f"{base_url}/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json"
+                    },
+                    json=payload
+                )
+                logger.info(f"Response status: {response.status_code}")
+
             if response.status_code != 200:
                 logger.error(f"LLM Error response: {response.text}")
                 raise Exception(f"LLM Error ({response.status_code}): {response.text}")
